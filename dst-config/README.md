@@ -1,61 +1,95 @@
-# GoPortTunnel 服务端配置（Don't Starve Together 双 shard）
+# 饥荒（Don't Starve Together）双 shard 配置说明
 
-使用前复制本文件为 `server.toml`（与 `tunnel-server` 可执行文件同目录，或用 `-c` 指定），并替换尖括号占位内容。真实配置、证书和私钥不要提交到仓库。
+本目录是给 **Master（地表）+ Caves（洞穴）双 shard** 饥荒服务器使用的独立配置包，包含服务端和玩家客户端的占位模板。
 
-- 推荐先生成随机密钥、自签名证书和私钥：
-  - Linux: `./tunnel-server init`
-  - Windows: `tunnel-server.exe init`
-- `init` 会在可执行文件同目录生成 `server.toml`、`server-cert.pem`、`server-key.pem`，并打印 `server_pin`。
-- 把 `init` 生成的 `server.toml` 中的 `key` 填到下面的 `key`；把 `server_pin` 和 `key` 通过可信渠道复制到每个玩家的 `client.toml`。
-- 可以用下面的模板覆盖 `init` 生成的 `server.toml`；`server-cert.pem` 和 `server-key.pem` 必须保留在同一目录，服务端启动时会从配置文件所在目录读取它们。
+## 1. 两个需要映射的 UDP 游戏端口
+
+| Shard | 配置文件 | 默认端口 | 是否写入隧道配置 |
+|---|---|---:|---|
+| Master（地表） | `Master/server.ini` → `[NETWORK] server_port` | **10999/UDP** | 是 |
+| Caves（洞穴） | `Caves/server.ini` → `[NETWORK] server_port` | **10998/UDP** | 是（开洞穴时） |
+| shard 内部通信 | `[SHARD] master_port` | `10888/UDP` | **否**，只用于服务端本机 shard 之间通信，不暴露公网、不写进客户端映射 |
+| Steam 内部 | `[STEAM] master_server_port` / `authentication_port` | 常见 `27016` / `8766` | **否**，由服务端 Steam 后端使用，不是玩家隧道端口 |
+
+- 只运行单 shard（不开洞穴）时，只映射 `10999`。
+- 如果实际 `server.ini` 的 `server_port` 改了，必须同步更新：服务端 `allow_udp`、玩家客户端 `udp` 中冒号后的远端端口。
+- 公网只需开放隧道端口（默认 `2022/UDP`），饥荒端口由远端本机 `127.0.0.1` 访问，不需要对公网逐一开放。
+
+## 2. 服务端部署
+
+把 `tunnel-server` / `tunnel-server.exe` 放到服务端目录，执行一次：
+
+```bash
+./tunnel-server init
+# Windows: tunnel-server.exe init
+```
+
+记录输出的 `server_pin = "..."`，并在生成的 `server.toml` 中找到 `key`（标准 Base64，32 字节随机密钥）。同时生成以下文件，必须与 `server.toml` 放在同一目录：
+
+- `server-cert.pem`：服务端证书（公钥指纹即 `server_pin`）
+- `server-key.pem`：服务端私钥，**只留在服务端**
+
+然后使用 `server.toml.example` 的内容编辑/保存为 `server.toml`：
 
 ```toml
 listen = "0.0.0.0:2022"
-
-# 与所有客户端一致的共享密钥：32 字节随机数的标准 Base64 编码（44 字符）。
-# 由 tunnel-server init 生成，不要使用空字符串或示例占位符。
-key = "<双方填写相同的随机密钥>"
-
-# 饥荒是 UDP 游戏；tunnel-server 只连接服务端本机 127.0.0.1:<端口>。
-# 双 shard 默认：Master（地表）10999，Caves（洞穴）10998。
-# 如果你的 server.ini 改过 server_port，请同步修改 allow_udp 和客户端 udp 映射。
+key = "<填入 init 生成的 key>"
 allow_tcp = []
-
 allow_udp = [10999, 10998]
 ```
 
-## 饥荒双 shard 端口说明
+> 注意：如果先用 `init` 生成了 `server.toml`，不要直接再运行 `init`（会拒绝覆盖）；可以用模板内容覆盖 `server.toml` 并填入原 `key`，但必须保留 `server-cert.pem` 与 `server-key.pem`，否则指纹变化或无法启动。
+>
+> 也可以直接编辑 `init` 生成的 `server.toml`，把 `allow_tcp` 改为 `[]`、`allow_udp` 改为 `[10999, 10998]`、`listen` 改为 `"0.0.0.0:2022"`。
 
-| Shard | 配置位置 | 默认 UDP 端口 | 是否写入 `allow_udp` |
-|---|---|---:|---|
-| Master（地表） | `Master/server.ini` → `[NETWORK] server_port` | `10999` | 是 |
-| Caves（洞穴） | `Caves/server.ini` → `[NETWORK] server_port` | `10998` | 是，开洞穴时 |
-| shard 内部通信 | `[SHARD] master_port` | `10888` | 否，仅服务端本机 shard 间通信，不应暴露/映射 |
-| Steam 内部 | `[STEAM] master_server_port` / `authentication_port` | `27016` / `8766` | 否，玩家隧道不需要 |
+启动服务端：
 
-- 只运行单 shard（不开洞穴）时，可把 `allow_udp` 设为 `[10999]`。
-- 公网防火墙只需要开放隧道本身的 `2022/UDP`；饥荒目标端口可以只监听远端回环/防火墙限制，不需要对公网逐一开放。
-- 不要把 `master_port=10888` 和 Steam 内部端口写进隧道映射。
+```bash
+./tunnel-server
+# 或指定配置（相对路径以当前工作目录为准）
+./tunnel-server -c ./server.toml
+```
 
-## 客户端配置
+确保公网防火墙/安全组放行 `2022/UDP`（UDP，不是 TCP）。
 
-每名玩家使用 `client.toml.example` 复制为 `client.toml`，填写：
+## 3. 每名玩家的客户端配置
 
-- `server`：服务端公网地址 + 隧道 UDP 端口，例如 `"8.137.200.4:2022"`
-- `key`：与服务端相同的密钥
-- `server_pin`：`init` 输出的 64 位十六进制证书指纹
-- `udp`：两个 shard 的本地监听端口与远端端口映射
+每名玩家复制 `client.toml.example` 为 `client.toml`（放在 `tunnel-client(.exe)` 同目录，或用 `-c` 指定），填写：
 
 ```toml
+server = "<服务端公网IP或域名>:2022"
+key = "<与服务端相同的 key>"
+server_pin = "<服务端 init 输出的 64 位指纹>"
+bind = "127.0.0.1"
+tcp = []
 udp = ["10999:10999", "10998:10998"]
 ```
 
-- 同一台机器只运行一个玩家客户端时，直接使用默认 `10999`、`10998` 本地端口。
-- 同一台机器要同时运行多个玩家 `tunnel-client` 时，每个客户端的本地端口必须不同，例如第二个客户端使用：
+- `key` 是秘密，只发给玩家；`server_pin` 是公开指纹，用来防止客户端连到假服务端；两者都要填对。
+- 每名玩家各自运行一个 `tunnel-client`，可以共用相同的 `key`/`server_pin`。
+- 同一台机器运行多个玩家客户端时，本地监听端口必须不同，例如第二个客户端：
 
 ```toml
 udp = ["20999:10999", "20998:10998"]
 ```
 
-- `bind` 保持 `127.0.0.1`；只有明确需要其他设备借用本机映射时才改为网卡 IP 或 `0.0.0.0`，并自行用防火墙限制。
-- 玩家侧饥荒客户端需要同时通过这两条映射访问 Master 和 Caves；修改端口后重启 `tunnel-client` 生效。
+启动客户端：
+
+```bash
+./tunnel-client
+# 或 ./tunnel-client -c ./client.toml
+# Windows: .\tunnel-client.exe [-c .\client.toml]
+```
+
+## 4. 常见检查项
+
+| 现象 | 检查 |
+|---|---|
+| `authentication failed` | 客户端与服务端 `key` 不一致，或还保留尖括号占位符 |
+| `certificate verification failed ... fingerprint` | `server_pin` 与服务端当前 `server-cert.pem` 不匹配，或证书已过期 |
+| 地表 Master 可进、洞穴 Caves 不可进 | 客户端是否同时映射 `10998`、服务端 `allow_udp` 是否包含 `10998`、双方 `server_port` 是否一致 |
+| 隧道正常但目标不可达 | 饥荒对应 shard 是否真的监听在服务端本机 `127.0.0.1:<端口>`；不要把 shard 内部端口 `10888` 或 Steam 内部端口写进 `allow_udp` |
+| 本地端口绑定失败 | 本地端口已被其他进程占用；改 `udp` 冒号前的本地端口，或关闭占用进程 |
+| 客户端连接重试 | 检查服务端进程、公网地址和 UDP `2022` 防火墙；客户端会按 1、2、4…30 秒退避重连 |
+
+详细通用说明（`key`/`server_pin`/证书区别、Windows ACL、全部故障排查）见发布包根目录的 `README.md` 或仓库根目录的 `README.md`。

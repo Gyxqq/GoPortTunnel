@@ -61,7 +61,7 @@ func commonSpecs() []struct {
 		name string
 		mode os.FileMode
 	}{
-		{"README.md", "README.md", 0o644},
+		{"release/README.md", "README.md", 0o644},
 		{"examples/server.toml.example", "examples/server.toml.example", 0o644},
 		{"examples/client.toml.example", "examples/client.toml.example", 0o644},
 		{"dst-config/README.md", "dst-config/README.md", 0o644},

@@ -35,6 +35,8 @@ GoPortTunnel 是一个基于 Go 和 QUIC（quic-go）的 TCP / UDP 端口转发�
 │   ├── README.md                   # 饥荒双 shard 部署说明
 │   ├── server.toml.example         # 饥荒服务端配置模板（allow_udp 10999/10998）
 │   └── client.toml.example         # 饥荒玩家客户端配置模板
+├── release/
+│   └── README.md                   # 发布包内使用的简明部署/排障说明
 ├── scripts/
 │   ├── build.sh                    # Bash 构建脚本
 │   ├── build.ps1                   # PowerShell 构建脚本
@@ -126,13 +128,13 @@ GOARCH=arm64 bash scripts/package.sh
 
 | 文件/目录 | 内容 |
 |---|---|
-| `goporttunnel-windows-amd64.zip` | Windows 双端：`tunnel-server.exe`、`tunnel-client.exe`、`README.md`、`examples/`、`dst-config/` |
-| `goporttunnel-linux-amd64.tar.gz` | Linux 双端：`tunnel-server`、`tunnel-client`（保留 `0755` 执行位）、`README.md`、`examples/`、`dst-config/` |
+| `goporttunnel-windows-amd64.zip` | Windows 双端：`tunnel-server.exe`、`tunnel-client.exe`、`README.md`（发布包简明使用说明，源文件 `release/README.md`）、`examples/`、`dst-config/` |
+| `goporttunnel-linux-amd64.tar.gz` | Linux 双端：`tunnel-server`、`tunnel-client`（保留 `0755` 执行位）、`README.md`（发布包简明使用说明，源文件 `release/README.md`）、`examples/`、`dst-config/` |
 | `goporttunnel-dst-config.zip` | 单独一份饥荒配置包：`dst-config/{README.md,server.toml.example,client.toml.example}` |
 | `dst-config/` | 解压好的独立饥荒配置目录，可直接查看/复制 |
 | `SHA256SUMS.txt` | 上述三个归档的 SHA-256 校验值 |
 
-归档内均带顶层目录（如 `goporttunnel-linux-amd64/`、`dst-config/`）。`dist/` 包含二进制与校验文件，按 `.gitignore` 不提交到 Git；仓库中只提交配置模板、说明和打包脚本。
+归档内均带顶层目录（如 `goporttunnel-linux-amd64/`、`dst-config/`）。发布包里的 `README.md` 是面向部署者的简明说明（源文件 `release/README.md`，包含包内容、`key`/`server_pin`/证书区别、初始化步骤、饥荒双端口配置与排障）；`dst-config/README.md` 是饥荒专用说明。`dist/` 包含二进制与校验文件，按 `.gitignore` 不提交到 Git；仓库中只提交配置模板、说明和打包脚本。
 
 ---
 
