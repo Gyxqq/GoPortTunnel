@@ -29,14 +29,22 @@ GoPortTunnel 是一个基于 Go 和 QUIC（quic-go）的 TCP / UDP 端口转发�
 │   ├── client/                     # 客户端拨号、退避重连、本地监听、转发
 │   └── logx/                       # 有界限频日志
 ├── examples/
-│   ├── server.toml.example         # 带占位符的示例
+│   ├── server.toml.example         # 带占位符的通用示例
 │   └── client.toml.example
+├── dst-config/
+│   ├── README.md                   # 饥荒双 shard 部署说明
+│   ├── server.toml.example         # 饥荒服务端配置模板（allow_udp 10999/10998）
+│   └── client.toml.example         # 饥荒玩家客户端配置模板
 ├── scripts/
 │   ├── build.sh                    # Bash 构建脚本
-│   └── build.ps1                   # PowerShell 构建脚本
+│   ├── build.ps1                   # PowerShell 构建脚本
+│   ├── package.sh                  # Bash Release 打包脚本
+│   ├── package.ps1                 # PowerShell Release 打包脚本
+│   └── releasepack/                # 跨平台 zip/tar.gz 打包工具（保留 Linux 执行位）
 └── dist/                           # 构建产物（已被 .gitignore 忽略）
     ├── windows-amd64/
-    └── linux-amd64/
+    ├── linux-amd64/
+    └── release/                    # Release 压缩包与独立饥荒配置
 ```
 
 真实配置 `server.toml`、`client.toml`、证书、私钥和 `dist/` 均已加入 `.gitignore`，仓库只提交带占位符的示例文件。
@@ -97,6 +105,34 @@ $env:GOARCH = "arm64"; .\scripts\build.ps1
 - `dist/windows-amd64/tunnel-client.exe`
 - `dist/linux-amd64/tunnel-server`
 - `dist/linux-amd64/tunnel-client`
+
+### Release 打包（Windows / Linux 双端）
+
+生成包含服务端与客户端、中文说明、示例配置及饥荒专用配置的发布包：
+
+```bash
+bash scripts/package.sh
+# 或
+powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1
+```
+
+默认按 `amd64` 打包，支持覆盖架构，例如：
+
+```bash
+GOARCH=arm64 bash scripts/package.sh
+```
+
+若目标架构的构建产物不存在，打包脚本会先调用构建脚本。默认输出到 `dist/release/`：
+
+| 文件/目录 | 内容 |
+|---|---|
+| `goporttunnel-windows-amd64.zip` | Windows 双端：`tunnel-server.exe`、`tunnel-client.exe`、`README.md`、`examples/`、`dst-config/` |
+| `goporttunnel-linux-amd64.tar.gz` | Linux 双端：`tunnel-server`、`tunnel-client`（保留 `0755` 执行位）、`README.md`、`examples/`、`dst-config/` |
+| `goporttunnel-dst-config.zip` | 单独一份饥荒配置包：`dst-config/{README.md,server.toml.example,client.toml.example}` |
+| `dst-config/` | 解压好的独立饥荒配置目录，可直接查看/复制 |
+| `SHA256SUMS.txt` | 上述三个归档的 SHA-256 校验值 |
+
+归档内均带顶层目录（如 `goporttunnel-linux-amd64/`、`dst-config/`）。`dist/` 包含二进制与校验文件，按 `.gitignore` 不提交到 Git；仓库中只提交配置模板、说明和打包脚本。
 
 ---
 
@@ -163,6 +199,35 @@ udp = ["9000:9000"]
 ```
 
 访问客户端 `127.0.0.1:2222` 即通过隧道访问服务端的 `127.0.0.1:22`；访问客户端 `127.0.0.1:9000/udp` 访问服务端 `127.0.0.1:9000/udp`。
+
+---
+
+## 饥荒（Don't Starve Together）双 shard 配置
+
+仓库提供独立的饥荒配置目录 `dst-config/`（Release 包内的 `dst-config/` 与 `goporttunnel-dst-config.zip` 内容相同）：
+
+- `dst-config/server.toml.example`：服务端模板，`listen = "0.0.0.0:2022"`、`allow_tcp = []`、`allow_udp = [10999, 10998]`
+- `dst-config/client.toml.example`：玩家客户端模板，`tcp = []`、`udp = ["10999:10999", "10998:10998"]`
+- `dst-config/README.md`：双 shard 端口与部署步骤
+
+饥荒双 shard 默认对玩家开放两个 UDP 游戏端口：
+
+| Shard | 配置位置 | 默认 UDP 端口 |
+|---|---|---:|
+| Master（地表） | `Master/server.ini` → `[NETWORK] server_port` | `10999` |
+| Caves（洞穴） | `Caves/server.ini` → `[NETWORK] server_port` | `10998` |
+| shard 间通信 | `[SHARD] master_port` | `10888`，仅服务端内部，不走隧道/不暴露公网 |
+| Steam 内部 | `[STEAM] master_server_port` / `authentication_port` | `27016` / `8766`，不需要玩家隧道映射 |
+
+使用步骤：
+
+1. 服务端执行 `tunnel-server init` 生成随机密钥、自签名证书和私钥，记录输出的 `server_pin`，并从生成配置中复制 `key`。
+2. 用 `dst-config/server.toml.example` 的内容配置服务端 `server.toml`，填写 `key`；保留同目录的 `server-cert.pem`、`server-key.pem`。如实际 `server.ini` 的 `server_port` 不是默认值，同步修改 `allow_udp`。
+3. 每名玩家把 `dst-config/client.toml.example` 复制为 `client.toml`（放在 `tunnel-client` 同目录或用 `-c` 指定），填写 `server`、`key`、`server_pin`。
+4. 所有玩家都能同时映射 `10999` 和 `10998` 两个 UDP 端口；同一台机器运行多个玩家客户端时，为每个客户端配置不同的本地端口，例如 `20999:10999` 与 `20998:10998`。
+5. 服务端防火墙只需开放隧道端口 `2022/UDP`；饥荒业务端口只由服务端本机 `127.0.0.1` 访问，不需要额外公网开放。
+
+详细说明见 `dst-config/README.md`。模板中的尖括号占位符不能直接启动，必须替换为真实密钥、指纹和地址；真实配置、证书和私钥不要提交到仓库。
 
 ---
 

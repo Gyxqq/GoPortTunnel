@@ -293,6 +293,8 @@ func TestExamplePlaceholdersRejected(t *testing.T) {
 	}{
 		{"../../examples/server.toml.example", "key"},
 		{"../../examples/client.toml.example", "key"},
+		{"../../dst-config/server.toml.example", "key"},
+		{"../../dst-config/client.toml.example", "server"},
 	}
 	for _, ex := range examples {
 		path := filepath.Clean(ex.file)

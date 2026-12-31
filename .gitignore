@@ -15,3 +15,6 @@ client.toml
 *.test
 *.out
 *.log
+
+# Local tool/harness state.
+.omp/
