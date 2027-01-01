@@ -63,14 +63,18 @@ type serverInstance struct {
 
 func startServerAt(t testing.TB, id *testIdentity, listen string, key auth.Key, allowTCP, allowUDP []uint16, opts server.Options) *serverInstance {
 	t.Helper()
-	if opts.Logger == nil {
-		opts.Logger = log.New(io.Discard, "", 0)
-	}
-	cfg := config.ServerConfig{
-		Listen:   listen,
+	return startServerConfig(t, id, config.ServerConfig{
+		Listen:   []string{listen},
 		Key:      key,
 		AllowTCP: allowTCP,
 		AllowUDP: allowUDP,
+	}, opts)
+}
+
+func startServerConfig(t testing.TB, id *testIdentity, cfg config.ServerConfig, opts server.Options) *serverInstance {
+	t.Helper()
+	if opts.Logger == nil {
+		opts.Logger = log.New(io.Discard, "", 0)
 	}
 	srv, err := server.New(cfg, id.tlsCfg, opts)
 	if err != nil {
@@ -125,8 +129,8 @@ func startClient(t testing.TB, cfg config.ClientConfig, opts client.Options) *cl
 	if opts.Logger == nil {
 		opts.Logger = log.New(io.Discard, "", 0)
 	}
-	if cfg.Bind == "" {
-		cfg.Bind = "127.0.0.1"
+	if len(cfg.Bind) == 0 {
+		cfg.Bind = []string{"127.0.0.1"}
 	}
 	cl, err := client.New(cfg, opts)
 	if err != nil {
@@ -167,27 +171,37 @@ func (c *clientInstance) waitDone(t testing.TB, timeout time.Duration) error {
 
 func waitListenersBound(t testing.TB, cfg config.ClientConfig, ci *clientInstance) {
 	t.Helper()
-	ip := net.ParseIP(cfg.Bind)
-	if ip == nil {
-		t.Fatalf("bad bind IP %q", cfg.Bind)
-	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
+	binds := cfg.Bind
+	if len(binds) == 0 {
+		binds = []string{"127.0.0.1"}
 	}
 	deadline := time.Now().Add(6 * time.Second)
 	allBound := func() bool {
-		for _, m := range cfg.TCP {
-			ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip, Port: int(m.LocalPort)})
-			if err == nil {
-				_ = ln.Close()
-				return false
+		for _, bind := range binds {
+			ip := net.ParseIP(bind)
+			if ip == nil {
+				t.Fatalf("bad bind IP %q", bind)
 			}
-		}
-		for _, m := range cfg.UDP {
-			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: int(m.LocalPort)})
-			if err == nil {
-				_ = conn.Close()
-				return false
+			network := "tcp6"
+			udpNetwork := "udp6"
+			if v4 := ip.To4(); v4 != nil {
+				ip = v4
+				network = "tcp4"
+				udpNetwork = "udp4"
+			}
+			for _, m := range cfg.TCP {
+				ln, err := net.ListenTCP(network, &net.TCPAddr{IP: ip, Port: int(m.LocalPort)})
+				if err == nil {
+					_ = ln.Close()
+					return false
+				}
+			}
+			for _, m := range cfg.UDP {
+				conn, err := net.ListenUDP(udpNetwork, &net.UDPAddr{IP: ip, Port: int(m.LocalPort)})
+				if err == nil {
+					_ = conn.Close()
+					return false
+				}
 			}
 		}
 		return true
@@ -450,7 +464,7 @@ func startDualEchoSamePort(t testing.TB) (tcpPort uint16, tcpSvc *tcpEchoService
 }
 
 func tcpExchange(localAddr string, payload []byte, timeout time.Duration) ([]byte, error) {
-	conn, err := net.DialTimeout("tcp4", localAddr, timeout)
+	conn, err := net.DialTimeout("tcp", localAddr, timeout)
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
@@ -491,11 +505,11 @@ func tcpRoundTrip(t testing.TB, localAddr string, payload []byte, timeout time.D
 
 func udpSourceDial(t testing.TB, localAddr string) *net.UDPConn {
 	t.Helper()
-	addr, err := net.ResolveUDPAddr("udp4", localAddr)
+	addr, err := net.ResolveUDPAddr("udp", localAddr)
 	if err != nil {
 		t.Fatalf("resolve local UDP %s: %v", localAddr, err)
 	}
-	conn, err := net.DialUDP("udp4", nil, addr)
+	conn, err := net.DialUDP("udp", nil, addr)
 	if err != nil {
 		t.Fatalf("dial local UDP %s: %v", localAddr, err)
 	}
@@ -635,7 +649,7 @@ func TestSmokeTCPAndUDP(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: tcpEcho.port}},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpEcho.port}},
 	}

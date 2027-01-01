@@ -264,7 +264,9 @@ func runServer(ctx context.Context, configPath string, logger *log.Logger) error
 	if err != nil {
 		return err
 	}
-	logger.Printf("listening on %s", ep.Addr())
+	for _, addr := range ep.Addrs() {
+		logger.Printf("listening on %s", addr)
+	}
 	return ep.Serve(ctx)
 }
 

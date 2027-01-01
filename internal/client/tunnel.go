@@ -2,10 +2,10 @@ package client
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,7 +25,7 @@ const (
 type clientTunnel struct {
 	client        *Client
 	conn          *quic.Conn
-	control       *quic.Stream
+	control       forward.Stream
 	udp           *forward.ClientUDP
 	done          chan struct{}
 	closeOnce     sync.Once
@@ -40,7 +40,7 @@ func newClientTunnel(c *Client, conn *quic.Conn, control *quic.Stream) *clientTu
 	t := &clientTunnel{
 		client:  c,
 		conn:    conn,
-		control: control,
+		control: forward.QUICStream{Stream: control, Code: localStreamCode},
 		done:    make(chan struct{}),
 	}
 	t.udp = forward.NewClientUDP(
@@ -55,6 +55,8 @@ func newClientTunnel(c *Client, conn *quic.Conn, control *quic.Stream) *clientTu
 	go t.udpReceiveLoop()
 	return t
 }
+
+func (t *clientTunnel) doneCh() <-chan struct{} { return t.done }
 
 func (t *clientTunnel) fail(err error) {
 	t.closeOnce.Do(func() {
@@ -160,6 +162,20 @@ func (t *clientTunnel) udpReceiveLoop() {
 	}
 }
 
+func (t *clientTunnel) forwardUDP(localPort, targetPort uint16, conn *net.UDPConn, src netip.AddrPort, datagram []byte) error {
+	return t.udp.Forward(localPort, targetPort, conn, src, datagram)
+}
+
+func (t *clientTunnel) openStream() (forward.Stream, error) {
+	openCtx, cancel := context.WithTimeout(t.conn.Context(), streamOpenTimeout)
+	stream, err := t.conn.OpenStreamSync(openCtx)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	return forward.QUICStream{Stream: stream, Code: localStreamCode}, nil
+}
+
 func (t *clientTunnel) startLocalTCP(conn *net.TCPConn, targetPort uint16) {
 	if !t.addHandler() {
 		_ = conn.Close()
@@ -176,54 +192,48 @@ func (t *clientTunnel) startLocalTCP(conn *net.TCPConn, targetPort uint16) {
 			return
 		}
 		defer t.activeStreams.Add(-1)
-		t.handleLocalTCP(conn, targetPort)
+		t.client.relayLocalTCP(t.openStream, conn, targetPort)
 	}()
 }
 
-func (t *clientTunnel) handleLocalTCP(local *net.TCPConn, targetPort uint16) {
+// relayLocalTCP opens one tunnel stream, performs the TCPOpen/TCPOK handshake,
+// and relays between the stream and the accepted local TCP connection.
+func (c *Client) relayLocalTCP(open func() (forward.Stream, error), local *net.TCPConn, targetPort uint16) {
 	defer local.Close()
 
-	openCtx, cancel := context.WithTimeout(t.conn.Context(), streamOpenTimeout)
-	stream, err := t.conn.OpenStreamSync(openCtx)
-	cancel()
+	stream, err := open()
 	if err != nil {
 		return
 	}
-	var req [2]byte
-	binary.BigEndian.PutUint16(req[:], targetPort)
+	req := protocol.EncodeTCPPort(targetPort)
 	if err := stream.SetWriteDeadline(time.Now().Add(tcpHandshakeTimeout)); err != nil {
-		stream.CancelRead(localStreamCode)
-		stream.CancelWrite(localStreamCode)
+		stream.Abort()
 		return
 	}
-	if err := protocol.WriteFrame(stream, protocol.FrameTCPOpen, req[:]); err != nil {
-		stream.CancelRead(localStreamCode)
-		stream.CancelWrite(localStreamCode)
+	if err := protocol.WriteFrame(stream, protocol.FrameTCPOpen, req); err != nil {
+		stream.Abort()
 		return
 	}
 	_ = stream.SetWriteDeadline(time.Time{})
 	if err := stream.SetReadDeadline(time.Now().Add(tcpHandshakeTimeout)); err != nil {
-		stream.CancelRead(localStreamCode)
-		stream.CancelWrite(localStreamCode)
+		stream.Abort()
 		return
 	}
 	frame, err := protocol.ReadFrame(stream, protocol.MaxStreamPayload)
 	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
-		stream.CancelRead(localStreamCode)
-		stream.CancelWrite(localStreamCode)
+		stream.Abort()
 		return
 	}
 	if frame.Type != protocol.FrameTCPOK || len(frame.Payload) != 0 {
 		if frame.Type == protocol.FrameError {
 			if code, derr := protocol.DecodeError(frame.Payload); derr == nil && code != protocol.ErrCodeForbidden {
-				if ok, suppressed := t.client.limiter.Allow("tcp-open-error"); ok {
-					t.client.logger.Printf("server rejected TCP request for target port %d: %s (suppressed %d similar messages)", targetPort, code, suppressed)
+				if ok, suppressed := c.limiter.Allow("tcp-open-error"); ok {
+					c.logger.Printf("server rejected TCP request for target port %d: %s (suppressed %d similar messages)", targetPort, code, suppressed)
 				}
 			}
 		}
-		stream.CancelRead(localStreamCode)
-		stream.CancelWrite(localStreamCode)
+		stream.Abort()
 		return
 	}
 	forward.Relay(stream, local)
@@ -251,19 +261,6 @@ type udpListener struct {
 }
 
 func (c *Client) bindListeners() (*listenerSet, error) {
-	ip := net.ParseIP(c.cfg.Bind)
-	if ip == nil {
-		return nil, fmt.Errorf("invalid bind IP %q", c.cfg.Bind)
-	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	network := "tcp6"
-	udpNetwork := "udp6"
-	if ip.To4() != nil {
-		network = "tcp4"
-		udpNetwork = "udp4"
-	}
 	ls := &listenerSet{client: c}
 	closeAll := func() {
 		for _, l := range ls.tcp {
@@ -273,23 +270,39 @@ func (c *Client) bindListeners() (*listenerSet, error) {
 			_ = l.conn.Close()
 		}
 	}
-	for _, m := range c.cfg.TCP {
-		addr := &net.TCPAddr{IP: ip, Port: int(m.LocalPort)}
-		ln, err := net.ListenTCP(network, addr)
-		if err != nil {
+	for _, bind := range c.cfg.Bind {
+		ip := net.ParseIP(bind)
+		if ip == nil {
 			closeAll()
-			return nil, fmt.Errorf("bind TCP listener %s for mapping %d:%d: %w", addr, m.LocalPort, m.TargetPort, err)
+			return nil, fmt.Errorf("invalid bind IP %q", bind)
 		}
-		ls.tcp = append(ls.tcp, &tcpListener{ln: ln, localPort: m.LocalPort, targetPort: m.TargetPort})
-	}
-	for _, m := range c.cfg.UDP {
-		addr := &net.UDPAddr{IP: ip, Port: int(m.LocalPort)}
-		conn, err := net.ListenUDP(udpNetwork, addr)
-		if err != nil {
-			closeAll()
-			return nil, fmt.Errorf("bind UDP listener %s for mapping %d:%d: %w", addr, m.LocalPort, m.TargetPort, err)
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
 		}
-		ls.udp = append(ls.udp, &udpListener{conn: conn, localPort: m.LocalPort, targetPort: m.TargetPort})
+		network := "tcp6"
+		udpNetwork := "udp6"
+		if ip.To4() != nil {
+			network = "tcp4"
+			udpNetwork = "udp4"
+		}
+		for _, m := range c.cfg.TCP {
+			addr := &net.TCPAddr{IP: ip, Port: int(m.LocalPort)}
+			ln, err := net.ListenTCP(network, addr)
+			if err != nil {
+				closeAll()
+				return nil, fmt.Errorf("bind TCP listener %s for mapping %d:%d: %w", addr, m.LocalPort, m.TargetPort, err)
+			}
+			ls.tcp = append(ls.tcp, &tcpListener{ln: ln, localPort: m.LocalPort, targetPort: m.TargetPort})
+		}
+		for _, m := range c.cfg.UDP {
+			addr := &net.UDPAddr{IP: ip, Port: int(m.LocalPort)}
+			conn, err := net.ListenUDP(udpNetwork, addr)
+			if err != nil {
+				closeAll()
+				return nil, fmt.Errorf("bind UDP listener %s for mapping %d:%d: %w", addr, m.LocalPort, m.TargetPort, err)
+			}
+			ls.udp = append(ls.udp, &udpListener{conn: conn, localPort: m.LocalPort, targetPort: m.TargetPort})
+		}
 	}
 	return ls, nil
 }
@@ -333,7 +346,7 @@ func (c *Client) acceptTCPLoop(ctx context.Context, l *tcpListener) {
 			}
 			return
 		}
-		t := c.current.Load()
+		t := c.getCurrent()
 		if t == nil {
 			_ = conn.Close()
 			continue
@@ -350,11 +363,11 @@ func (c *Client) udpReadLoop(ctx context.Context, l *udpListener) {
 		if err != nil {
 			return
 		}
-		t := c.current.Load()
+		t := c.getCurrent()
 		if t == nil {
 			continue
 		}
-		if err := t.udp.Forward(l.localPort, l.targetPort, l.conn, src, buf[:protocol.DatagramHeaderLen+n]); err != nil {
+		if err := t.forwardUDP(l.localPort, l.targetPort, l.conn, src, buf[:protocol.DatagramHeaderLen+n]); err != nil {
 			// Non-oversize send errors indicate the tunnel connection is no
 			// longer usable; its control reader will tear it down.
 			if ok, suppressed := c.limiter.Allow("udp-send"); ok {

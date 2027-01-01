@@ -28,6 +28,9 @@ const (
 	PinLen = 32
 	// ALPN is the application protocol negotiated by QUIC/TLS.
 	ALPN = "goporttunnel/1"
+	// ALPNTCP is the application protocol negotiated by the TLS 1.3 over TCP
+	// tunnel transport.
+	ALPNTCP = "goporttunnel-tcp/1"
 )
 
 // Key is a fixed-size shared secret. It deliberately does not implement
@@ -245,18 +248,29 @@ type verifyFailure struct {
 	msg string
 }
 
-// ClientTLSConfig builds a TLS configuration that replaces CA-based
-// verification with strict certificate pinning. Normal verification is
-// disabled only because the server certificate is self-signed and the client
-// does not possess it; VerifyPeerCertificate is mandatory and enforces
-// certificate presence, validity period, and the pinned fingerprint during
-// the TLS handshake. The returned function reports the verification error
-// recorded by the most recent handshake, if any.
+// ClientTLSConfig builds a TLS configuration for the QUIC transport that
+// replaces CA-based verification with strict certificate pinning. Normal
+// verification is disabled only because the server certificate is
+// self-signed and the client does not possess it; VerifyPeerCertificate is
+// mandatory and enforces certificate presence, validity period, and the
+// pinned fingerprint during the TLS handshake. The returned function reports
+// the verification error recorded by the most recent handshake, if any.
 func ClientTLSConfig(pin Pin) (*tls.Config, func() error) {
+	return ClientTLSConfigForALPN(pin, ALPN)
+}
+
+// ClientTCPTLSConfig is ClientTLSConfig for the TLS 1.3 over TCP transport.
+func ClientTCPTLSConfig(pin Pin) (*tls.Config, func() error) {
+	return ClientTLSConfigForALPN(pin, ALPNTCP)
+}
+
+// ClientTLSConfigForALPN builds a pinned TLS client configuration for the
+// given ALPN.
+func ClientTLSConfigForALPN(pin Pin, alpn string) (*tls.Config, func() error) {
 	var failure atomic.Pointer[verifyFailure]
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		NextProtos: []string{ALPN},
+		NextProtos: []string{alpn},
 		// Replaced by the mandatory VerifyPeerCertificate callback below.
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {

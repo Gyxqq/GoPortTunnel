@@ -441,7 +441,7 @@ func clientConfigText(server, key, pin string, bind string, tcp, udp [][2]uint16
 		server, key, pin, bind, strings.Join(tcpEntries, ", "), strings.Join(udpEntries, ", "))
 }
 
-func readKeyFromServerConfig(t testing.TB, path string) (string, string) {
+func readKeyFromServerConfig(t testing.TB, path string) (string, []string) {
 	t.Helper()
 	cfg, err := config.LoadServer(path)
 	if err != nil {

@@ -10,6 +10,8 @@ import (
 	"log"
 	"math/rand/v2"
 	"net"
+	"net/netip"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -99,18 +101,63 @@ type Client struct {
 	logger  *log.Logger
 	limiter *logx.Limiter
 	stats   clientStats
-	current atomic.Pointer[clientTunnel]
+
+	currentMu sync.RWMutex
+	current   tunnel
+}
+
+// tunnel is implemented by both the QUIC and the TCP/TLS client tunnels.
+type tunnel interface {
+	doneCh() <-chan struct{}
+	failure() error
+	fail(error)
+	shutdown()
+	startLocalTCP(*net.TCPConn, uint16)
+	forwardUDP(localPort, targetPort uint16, conn *net.UDPConn, src netip.AddrPort, datagram []byte) error
+}
+
+func (c *Client) setCurrent(t tunnel) {
+	c.currentMu.Lock()
+	c.current = t
+	c.currentMu.Unlock()
+}
+
+func (c *Client) getCurrent() tunnel {
+	c.currentMu.RLock()
+	defer c.currentMu.RUnlock()
+	return c.current
 }
 
 // New creates a tunnel client from a validated configuration.
 func New(cfg config.ClientConfig, opts Options) (*Client, error) {
 	opts = opts.withDefaults()
-	if cfg.Bind == "" {
-		cfg.Bind = config.DefaultBind
+	if cfg.Transport == "" {
+		cfg.Transport = config.TransportQUIC
 	}
-	if net.ParseIP(cfg.Bind) == nil {
-		return nil, fmt.Errorf("invalid bind IP %q", cfg.Bind)
+	if cfg.Transport != config.TransportQUIC && cfg.Transport != config.TransportTCP {
+		return nil, fmt.Errorf("invalid transport %q", cfg.Transport)
 	}
+	if len(cfg.Bind) == 0 {
+		cfg.Bind = []string{config.DefaultBind}
+	}
+	binds := make([]string, 0, len(cfg.Bind))
+	seen := make(map[string]struct{}, len(cfg.Bind))
+	for _, bind := range cfg.Bind {
+		ip := net.ParseIP(bind)
+		if ip == nil {
+			return nil, fmt.Errorf("invalid bind IP %q", bind)
+		}
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		canonical := ip.String()
+		if _, dup := seen[canonical]; dup {
+			return nil, fmt.Errorf("duplicate bind IP %q", bind)
+		}
+		seen[canonical] = struct{}{}
+		binds = append(binds, canonical)
+	}
+	cfg.Bind = binds
 	return &Client{
 		cfg:     cfg,
 		opts:    opts,
@@ -205,17 +252,17 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			c.startListeners(ctx, ls)
 		}
-		c.current.Store(t)
+		c.setCurrent(t)
 		c.logger.Printf("tunnel established to %s", c.cfg.Server)
 
 		select {
 		case <-ctx.Done():
-			c.current.Store(nil)
+			c.setCurrent(nil)
 			t.fail(ctx.Err())
 			t.shutdown()
 			return nil
-		case <-t.done:
-			c.current.Store(nil)
+		case <-t.doneCh():
+			c.setCurrent(nil)
 			t.shutdown()
 		}
 		if ctx.Err() != nil {
@@ -277,7 +324,10 @@ func backoffDelay(attempt int, jitter float64) time.Duration {
 	return d
 }
 
-func (c *Client) connect(ctx context.Context) (*clientTunnel, error) {
+func (c *Client) connect(ctx context.Context) (tunnel, error) {
+	if c.cfg.Transport == config.TransportTCP {
+		return c.connectTCP(ctx)
+	}
 	tlsCfg, verifyFailure := auth.ClientTLSConfig(c.cfg.ServerPin)
 	qcfg := &quic.Config{
 		HandshakeIdleTimeout:  handshakeIdleTimeout,
@@ -392,7 +442,7 @@ func (c *Client) onUDPDrop(reason forward.DropReason, port uint16) {
 	case forward.DropOversize:
 		c.stats.oversizeDrops.Add(1)
 		if ok, suppressed := c.limiter.Allow("udp-oversize"); ok {
-			c.logger.Printf("UDP datagram for local port %d exceeds QUIC datagram limit; dropped without truncation (suppressed %d similar messages)", port, suppressed)
+			c.logger.Printf("UDP datagram for local port %d exceeds tunnel datagram limit; dropped without truncation (suppressed %d similar messages)", port, suppressed)
 		}
 	case forward.DropMalformed:
 		c.stats.malformedDrops.Add(1)

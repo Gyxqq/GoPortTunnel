@@ -27,8 +27,15 @@
 //	5 TCPOK     server -> client on the same stream. Payload: empty.
 //	6 Ping      client -> server on the control stream. Payload: empty.
 //	7 Pong      server -> client on the control stream. Payload: empty.
+//	8 UDPStream client -> server on the datagram carrier stream of a TCP
+//	            transport tunnel. Payload: empty.
+//	9 Datagram  either direction on the datagram carrier stream. Payload:
+//	            the same 8-byte datagram header plus UDP payload used by QUIC
+//	            datagrams, framed instead of carried in QUIC Datagram frames.
 //
 // After TCPOK the stream carries raw TCP payload bytes bidirectionally.
+// FrameUDPStream and FrameDatagram are only used by the TCP/TLS transport;
+// QUIC tunnels carry UDP in native QUIC Datagram frames.
 //
 // Datagram format (used only for UDP forwarding):
 //
@@ -64,17 +71,23 @@ const (
 	// MaxPortsPerList bounds the allow-list size in each protocol so that an
 	// AuthOK frame always fits in MaxFramePayload.
 	MaxPortsPerList = 1024
+
+	// MaxDatagramPayload is the maximum payload of one UDP datagram frame,
+	// including the 8-byte datagram header.
+	MaxDatagramPayload = DatagramHeaderLen + MaxUDPPayload
 )
 
 // Frame types.
 const (
-	FrameAuth    uint8 = 1
-	FrameAuthOK  uint8 = 2
-	FrameError   uint8 = 3
-	FrameTCPOpen uint8 = 4
-	FrameTCPOK   uint8 = 5
-	FramePing    uint8 = 6
-	FramePong    uint8 = 7
+	FrameAuth      uint8 = 1
+	FrameAuthOK    uint8 = 2
+	FrameError     uint8 = 3
+	FrameTCPOpen   uint8 = 4
+	FrameTCPOK     uint8 = 5
+	FramePing      uint8 = 6
+	FramePong      uint8 = 7
+	FrameUDPStream uint8 = 8
+	FrameDatagram  uint8 = 9
 )
 
 // ErrorCode is the numeric error code carried by a FrameError payload.
@@ -164,9 +177,17 @@ func ReadFrame(r io.Reader, maxPayload uint32) (Frame, error) {
 	return f, nil
 }
 
-// WriteFrame writes a frame with the current protocol version.
+// WriteFrame writes a frame with the current protocol version, limiting the
+// payload to MaxFramePayload. Use WriteFrameLimit for frames whose call site
+// allows a larger payload, such as UDP datagram frames over the TCP transport.
 func WriteFrame(w io.Writer, typ uint8, payload []byte) error {
-	if len(payload) > MaxFramePayload {
+	return WriteFrameLimit(w, typ, payload, MaxFramePayload)
+}
+
+// WriteFrameLimit writes a frame with the current protocol version after
+// checking that the payload does not exceed maxPayload.
+func WriteFrameLimit(w io.Writer, typ uint8, payload []byte, maxPayload uint32) error {
+	if len(payload) > int(maxPayload) {
 		return fmt.Errorf("frame payload too large: %d", len(payload))
 	}
 	var hdr [FrameHeaderLen]byte

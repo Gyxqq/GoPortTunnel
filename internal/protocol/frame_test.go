@@ -22,7 +22,7 @@ func frameBytes(t *testing.T, version, typ byte, reserved uint16, length uint32,
 
 func TestFrameRoundTrip(t *testing.T) {
 	payloads := [][]byte{nil, {}, []byte("hello"), bytes.Repeat([]byte{0xAB}, 1024)}
-	types := []uint8{FrameAuth, FrameAuthOK, FrameError, FrameTCPOpen, FrameTCPOK, FramePing, FramePong}
+	types := []uint8{FrameAuth, FrameAuthOK, FrameError, FrameTCPOpen, FrameTCPOK, FramePing, FramePong, FrameUDPStream, FrameDatagram}
 	for _, typ := range types {
 		for _, payload := range payloads {
 			var buf bytes.Buffer
@@ -43,6 +43,31 @@ func TestFrameRoundTrip(t *testing.T) {
 	}
 	if err := WriteFrame(io.Discard, FramePing, make([]byte, MaxFramePayload+1)); err == nil {
 		t.Fatal("WriteFrame accepted oversized payload")
+	}
+}
+
+func TestDatagramFrameLimit(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x5A}, MaxDatagramPayload)
+	if err := WriteFrame(io.Discard, FrameDatagram, payload); err == nil {
+		t.Fatal("WriteFrame accepted a datagram payload above MaxFramePayload")
+	}
+	var buf bytes.Buffer
+	if err := WriteFrameLimit(&buf, FrameDatagram, payload, MaxDatagramPayload); err != nil {
+		t.Fatalf("WriteFrameLimit: %v", err)
+	}
+	frame, err := ReadFrame(&buf, MaxDatagramPayload)
+	if err != nil {
+		t.Fatalf("ReadFrame: %v", err)
+	}
+	if frame.Type != FrameDatagram || !bytes.Equal(frame.Payload, payload) {
+		t.Fatalf("datagram frame round trip mismatch: type=%d len=%d", frame.Type, len(frame.Payload))
+	}
+	if err := WriteFrameLimit(io.Discard, FrameDatagram, make([]byte, MaxDatagramPayload+1), MaxDatagramPayload); err == nil {
+		t.Fatal("WriteFrameLimit accepted an oversized datagram")
+	}
+	raw := bytes.NewReader(frameBytes(t, Version, FrameDatagram, 0, MaxDatagramPayload+1, nil))
+	if _, err := ReadFrame(raw, MaxDatagramPayload); err == nil {
+		t.Fatal("ReadFrame accepted an oversized datagram length")
 	}
 }
 

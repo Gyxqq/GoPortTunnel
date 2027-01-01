@@ -22,6 +22,11 @@ const (
 	ServerKeyFile  = "server-key.pem"
 
 	DefaultBind = "127.0.0.1"
+
+	// TransportQUIC selects the QUIC over UDP tunnel transport (default).
+	TransportQUIC = "quic"
+	// TransportTCP selects the TLS 1.3 over TCP tunnel transport.
+	TransportTCP = "tcp"
 )
 
 // Error is a configuration error that names the file and field at fault.
@@ -42,20 +47,25 @@ type Mapping struct {
 	TargetPort uint16
 }
 
-// ServerConfig is the validated server.toml content.
+// ServerConfig is the validated server.toml content. Listen holds the
+// UDP/QUIC tunnel endpoints and ListenTCP the TCP/TLS tunnel endpoints; each
+// list may be empty, but at least one endpoint across both lists is required.
 type ServerConfig struct {
-	Listen   string
-	Key      auth.Key
-	AllowTCP []uint16
-	AllowUDP []uint16
+	Listen    []string
+	ListenTCP []string
+	Key       auth.Key
+	AllowTCP  []uint16
+	AllowUDP  []uint16
 }
 
-// ClientConfig is the validated client.toml content.
+// ClientConfig is the validated client.toml content. Bind lists every local
+// IP address on which each TCP and UDP mapping is bound.
 type ClientConfig struct {
 	Server    string
+	Transport string
 	Key       auth.Key
 	ServerPin auth.Pin
-	Bind      string
+	Bind      []string
 	TCP       []Mapping
 	UDP       []Mapping
 }
@@ -138,15 +148,22 @@ func LoadServer(path string) (*ServerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkUnknown("listen", "key", "allow_tcp", "allow_udp"); err != nil {
+	if err := p.checkUnknown("listen", "listen_tcp", "key", "allow_tcp", "allow_udp"); err != nil {
 		return nil, err
 	}
-	listen, err := p.stringField("listen")
+	listen, err := p.listenListField("listen")
 	if err != nil {
 		return nil, err
 	}
-	if err := validateListen(p.path, listen); err != nil {
+	listenTCP, err := p.listenListField("listen_tcp")
+	if err != nil {
 		return nil, err
+	}
+	if len(listen) == 0 && len(listenTCP) == 0 {
+		if !p.has("listen") && !p.has("listen_tcp") {
+			return nil, p.missing("listen")
+		}
+		return nil, p.errf("listen", "must configure at least one listen or listen_tcp address")
 	}
 	keyStr, err := p.stringField("key")
 	if err != nil {
@@ -165,11 +182,59 @@ func LoadServer(path string) (*ServerConfig, error) {
 		return nil, err
 	}
 	return &ServerConfig{
-		Listen:   listen,
-		Key:      key,
-		AllowTCP: allowTCP,
-		AllowUDP: allowUDP,
+		Listen:    listen,
+		ListenTCP: listenTCP,
+		Key:       key,
+		AllowTCP:  allowTCP,
+		AllowUDP:  allowUDP,
 	}, nil
+}
+
+// stringOrListField reads a TOML field that may be either a single string or
+// an array of strings.
+func (p *parsedFile) stringOrListField(field string) (values []string, present, isArray bool, err error) {
+	if !p.has(field) {
+		return nil, false, false, nil
+	}
+	prim := p.raw[field]
+	var single string
+	if serr := p.md.PrimitiveDecode(prim, &single); serr == nil {
+		return []string{single}, true, false, nil
+	}
+	var list []string
+	if lerr := p.md.PrimitiveDecode(prim, &list); lerr == nil {
+		return list, true, true, nil
+	} else {
+		return nil, true, false, p.errf(field, "invalid value: %v", lerr)
+	}
+}
+
+// listenListField validates one listen or listen_tcp field, which may be a
+// string or an array of address strings. Array entries are reported as
+// field[i].
+func (p *parsedFile) listenListField(field string) ([]string, error) {
+	values, present, isArray, err := p.stringOrListField(field)
+	if err != nil || !present {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for i, addr := range values {
+		itemField := field
+		if isArray {
+			itemField = fmt.Sprintf("%s[%d]", field, i)
+		}
+		canonical, err := validateListenAddr(p.path, itemField, addr)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[canonical]; dup {
+			return nil, &Error{Path: p.path, Field: itemField, Msg: fmt.Sprintf("duplicate listen address %q", addr)}
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+	}
+	return out, nil
 }
 
 func (p *parsedFile) portListField(field string) ([]uint16, error) {
@@ -199,9 +264,11 @@ func (p *parsedFile) portListField(field string) ([]uint16, error) {
 	return ports, nil
 }
 
-func validateListen(path, addr string) error {
-	fail := func(msg string) error {
-		return &Error{Path: path, Field: "listen", Msg: msg}
+// validateListenAddr validates an IP:port address and returns its canonical
+// net.JoinHostPort form.
+func validateListenAddr(path, field, addr string) (string, error) {
+	fail := func(msg string) (string, error) {
+		return "", &Error{Path: path, Field: field, Msg: msg}
 	}
 	if addr == "" || strings.TrimSpace(addr) != addr {
 		return fail("must be an IP:port address without surrounding whitespace")
@@ -210,13 +277,15 @@ func validateListen(path, addr string) error {
 	if err != nil {
 		return fail("must be an IP:port address: " + err.Error())
 	}
-	if host == "" || net.ParseIP(host) == nil {
+	ip := net.ParseIP(host)
+	if host == "" || ip == nil {
 		return fail("host must be an IP address (not a hostname)")
 	}
-	if _, err := parsePort(portStr); err != nil {
+	port, err := parsePort(portStr)
+	if err != nil {
 		return fail("port " + err.Error())
 	}
-	return nil
+	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port))), nil
 }
 
 // LoadClient reads and validates client.toml.
@@ -225,8 +294,18 @@ func LoadClient(path string) (*ClientConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := p.checkUnknown("server", "key", "server_pin", "bind", "tcp", "udp"); err != nil {
+	if err := p.checkUnknown("server", "key", "server_pin", "transport", "bind", "tcp", "udp"); err != nil {
 		return nil, err
+	}
+	transport := TransportQUIC
+	if p.has("transport") {
+		transport, err = p.stringField("transport")
+		if err != nil {
+			return nil, err
+		}
+		if transport != TransportQUIC && transport != TransportTCP {
+			return nil, p.errf("transport", "must be %q or %q", TransportQUIC, TransportTCP)
+		}
 	}
 	server, err := p.stringField("server")
 	if err != nil {
@@ -251,14 +330,11 @@ func LoadClient(path string) (*ClientConfig, error) {
 	if err != nil {
 		return nil, p.errf("server_pin", "%v", err)
 	}
-	bind := DefaultBind
+	bind := []string{DefaultBind}
 	if p.has("bind") {
-		bind, err = p.stringField("bind")
+		bind, err = p.bindListField("bind")
 		if err != nil {
 			return nil, err
-		}
-		if bind == "" || net.ParseIP(bind) == nil {
-			return nil, p.errf("bind", "must be an IP address")
 		}
 	}
 	tcpMaps, err := p.mappingField("tcp")
@@ -271,12 +347,47 @@ func LoadClient(path string) (*ClientConfig, error) {
 	}
 	return &ClientConfig{
 		Server:    server,
+		Transport: transport,
 		Key:       key,
 		ServerPin: pin,
 		Bind:      bind,
 		TCP:       tcpMaps,
 		UDP:       udpMaps,
 	}, nil
+}
+
+// bindListField validates a bind field, which may be a single IP string or an
+// array of IP strings.
+func (p *parsedFile) bindListField(field string) ([]string, error) {
+	values, present, isArray, err := p.stringOrListField(field)
+	if err != nil {
+		return nil, err
+	}
+	if !present || len(values) == 0 {
+		return nil, p.errf(field, "must contain at least one IP address")
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for i, value := range values {
+		itemField := field
+		if isArray {
+			itemField = fmt.Sprintf("%s[%d]", field, i)
+		}
+		ip := net.ParseIP(value)
+		if value == "" || ip == nil {
+			return nil, &Error{Path: p.path, Field: itemField, Msg: "must be an IP address"}
+		}
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		canonical := ip.String()
+		if _, dup := seen[canonical]; dup {
+			return nil, &Error{Path: p.path, Field: itemField, Msg: fmt.Sprintf("duplicate bind IP %q", value)}
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+	}
+	return out, nil
 }
 
 func validateServerEndpoint(path, addr string) error {

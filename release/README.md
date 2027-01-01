@@ -18,7 +18,7 @@
 
 | 路径 | 用途 |
 |---|---|
-| `tunnel-server` / `tunnel-server.exe` | 服务端程序：监听一个 UDP/QUIC 公网端口，连接服务端本机 `127.0.0.1:<目标端口>` |
+| `tunnel-server` / `tunnel-server.exe` | 服务端程序：监听 UDP/QUIC 地址与可选 TCP/TLS 地址（`listen` / `listen_tcp`，均支持多地址与 IPv6），连接服务端本机 `127.0.0.1:<目标端口>` |
 | `tunnel-client` / `tunnel-client.exe` | 客户端程序：连接服务端，把本地监听端口映射到服务端白名单端口 |
 | `README.md` | 本说明 |
 | `examples/server.toml.example` | 通用服务端配置模板（可映射 TCP/UDP，按需修改） |
@@ -94,6 +94,10 @@ server_pin = "64位十六进制指纹"
 
 ```toml
 listen = "0.0.0.0:2022"
+# 可选：同时启用 TCP/TLS 隧道（UDP 被封锁时客户端可用 transport = "tcp"）
+# listen_tcp = "0.0.0.0:2022"
+# 可选：双栈监听（IPv4 + IPv6）
+# listen = ["0.0.0.0:2022", "[::]:2022"]
 key = "<与服务端 init 生成一致的 Base64 密钥>"
 allow_tcp = [22, 8080, 3306, 25565]
 allow_udp = [9000]
@@ -131,8 +135,8 @@ Windows：
 ```
 
 - 无 `-c` 时读取**可执行文件同目录**的 `server.toml`；`-c` 指定配置时，`server-cert.pem`、`server-key.pem` 固定从**该配置文件所在目录**读取。
-- 服务端只监听 `listen` 指定的一个 UDP/QUIC 端口（示例为 `2022`）。
-- 公网防火墙只需放行该 UDP 端口（如 `2022/UDP`）；饥荒的 `10999`、`10998` 等业务端口不需要对公网开放，由服务端本机 `127.0.0.1` 访问。
+- 服务端监听 `listen`（UDP/QUIC）与可选 `listen_tcp`（TCP/TLS）指定的地址，两项都支持字符串数组（示例为 `2022`）。
+- 默认只需放行 `listen` 的 UDP 端口（如 `2022/UDP`）；启用 `listen_tcp` 时还需放行对应 TCP 端口。饥荒的 `10999`、`10998` 等业务端口不需要对公网开放，由服务端本机 `127.0.0.1` 访问。
 - 找不到配置、证书/私钥或配置校验失败时会明确报错并非零退出，不会使用默认密钥或偷偷切换目录。
 
 ### 3.4 配置并启动客户端（每名玩家一份）
@@ -141,18 +145,24 @@ Windows：
 
 ```toml
 server = "<服务端公网IP或域名>:2022"
+# 可选，默认 "quic"；服务端启用 listen_tcp 且需走 TCP 时设为 "tcp"
+# transport = "tcp"
 key = "<与服务端相同的 key>"
 server_pin = "<服务端 init 输出的 64 位指纹>"
 bind = "127.0.0.1"
+# 可选：同时绑定 IPv4/IPv6 本地地址
+# bind = ["127.0.0.1", "::1"]
 tcp = ["2222:22"]
 udp = ["9000:9000"]
 ```
 
-- `server` 是服务端公网地址 + 服务端 `listen` 的 UDP 端口。
+- `server` 是服务端公网地址 + 隧道端口；默认 `transport = "quic"` 对应 `listen` 的 UDP 端口，`transport = "tcp"` 对应 `listen_tcp` 的 TCP 端口。
 - `key`、`server_pin` 必须分别与服务端 `key`、`init` 输出一致，两者缺一不可。
 - 本地映射格式为 `"本地监听端口:服务端目标端口"`；服务端 `allow_tcp`/`allow_udp` 必须包含对应目标端口。
 - `bind` 默认 `127.0.0.1`，只允许本机访问；改成网卡 IP 或 `0.0.0.0` 会让其他设备借用该映射权限，需自行加防火墙限制。
 - 同协议内本地端口不能重复；TCP 和 UDP 可用相同数字端口。
+- 不同机器上的多个客户端可使用相同本地端口映射到相同远程端口；同一台机器上同一绑定 IP 的端口不能重复，可用不同 `bind` 地址或不同本地端口。
+- TCP 传输下 UDP 报文会变为可靠有序转发，可能增加延迟，仅建议在 UDP 被封锁时使用。
 
 启动客户端：
 

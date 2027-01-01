@@ -92,7 +92,7 @@ func TestTwoClientsFourTCPEachAndUDPConcurrent(t *testing.T) {
 			Server:    si.addr,
 			Key:       key,
 			ServerPin: id.pin,
-			Bind:      "127.0.0.1",
+			Bind:      []string{"127.0.0.1"},
 			UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpSvc.port}},
 		}
 		for i := range localTCP {
@@ -166,7 +166,7 @@ func TestTCPHalfCloseClientToServer(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: svc.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -196,7 +196,7 @@ func TestTCPHalfCloseServerToClient(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: svc.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -250,7 +250,7 @@ func TestTCPUnreachableTargetKeepsTunnelAlive(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP: []config.Mapping{
 			{LocalPort: locals[0], TargetPort: echo.port},
 			{LocalPort: locals[1], TargetPort: unreachablePort},
@@ -294,7 +294,7 @@ func TestTCPStreamLimitPerTunnel(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: echo.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -354,7 +354,7 @@ func TestUDPMultiSourceSessionReuseAndIsolation(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpSvc.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -422,7 +422,7 @@ func TestUDPIdleTimeoutRecyclesSessions(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpSvc.port}},
 	}
 	ci := startClient(t, cfg, client.Options{UDPIdleTimeout: idle})
@@ -478,7 +478,7 @@ func TestUDPOversizeDroppedWithoutTruncation(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpSvc.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -534,7 +534,7 @@ func TestUDPClientSessionLimit(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpSvc.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -585,7 +585,7 @@ func TestReconnectAfterServerRestartAndPortRelease(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: tcpEcho.port}},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpEcho.port}},
 	}

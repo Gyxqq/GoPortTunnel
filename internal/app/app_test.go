@@ -40,8 +40,8 @@ func TestInitServerFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generated config does not load: %v", err)
 	}
-	if cfg.Listen != "0.0.0.0:7000" {
-		t.Fatalf("generated listen = %q", cfg.Listen)
+	if len(cfg.Listen) != 1 || cfg.Listen[0] != "0.0.0.0:7000" {
+		t.Fatalf("generated listen = %v", cfg.Listen)
 	}
 	if len(cfg.AllowTCP) != 0 || len(cfg.AllowUDP) != 0 {
 		t.Fatalf("generated allow lists must be empty (deny all), got %v %v", cfg.AllowTCP, cfg.AllowUDP)

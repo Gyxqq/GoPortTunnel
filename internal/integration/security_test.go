@@ -32,7 +32,7 @@ func TestWrongKeyExitsAndTargetUntouched(t *testing.T) {
 		Server:    si.addr,
 		Key:       wrongKey,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: echo.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -76,7 +76,7 @@ func TestWrongPinExitsAndTargetUntouched(t *testing.T) {
 		Server:    si.addr,
 		Key:       key,
 		ServerPin: wrongPin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		TCP:       []config.Mapping{{LocalPort: localTCP, TargetPort: echo.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})
@@ -119,7 +119,7 @@ func TestClientWhitelistRejectedBeforeListeners(t *testing.T) {
 			name: "tcp mapping denied",
 			makeCfg: func(localTCP, _ uint16) config.ClientConfig {
 				return config.ClientConfig{
-					Server: si.addr, Key: key, ServerPin: id.pin, Bind: "127.0.0.1",
+					Server: si.addr, Key: key, ServerPin: id.pin, Bind: []string{"127.0.0.1"},
 					TCP: []config.Mapping{{LocalPort: localTCP, TargetPort: tcpEcho.port}},
 				}
 			},
@@ -130,7 +130,7 @@ func TestClientWhitelistRejectedBeforeListeners(t *testing.T) {
 			name: "udp mapping denied",
 			makeCfg: func(_, localUDP uint16) config.ClientConfig {
 				return config.ClientConfig{
-					Server: si.addr, Key: key, ServerPin: id.pin, Bind: "127.0.0.1",
+					Server: si.addr, Key: key, ServerPin: id.pin, Bind: []string{"127.0.0.1"},
 					UDP: []config.Mapping{{LocalPort: localUDP, TargetPort: udpEcho.port}},
 				}
 			},
@@ -841,7 +841,7 @@ func TestDatagramNegotiationFailureIsExplicit(t *testing.T) {
 		Server:    ns.addr,
 		Key:       key,
 		ServerPin: id.pin,
-		Bind:      "127.0.0.1",
+		Bind:      []string{"127.0.0.1"},
 		UDP:       []config.Mapping{{LocalPort: localUDP, TargetPort: udpEcho.port}},
 	}
 	ci := startClient(t, cfg, client.Options{})

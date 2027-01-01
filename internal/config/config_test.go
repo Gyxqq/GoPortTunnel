@@ -58,8 +58,8 @@ func TestLoadServerValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadServer: %v", err)
 	}
-	if cfg.Listen != "127.0.0.1:7000" {
-		t.Fatalf("Listen = %q", cfg.Listen)
+	if len(cfg.Listen) != 1 || cfg.Listen[0] != "127.0.0.1:7000" {
+		t.Fatalf("Listen = %v", cfg.Listen)
 	}
 	if cfg.Key.Encode() != key {
 		t.Fatal("key mismatch")
@@ -171,8 +171,8 @@ func TestLoadClientValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadClient: %v", err)
 	}
-	if cfg.Server != "203.0.113.10:7000" || cfg.Bind != "0.0.0.0" {
-		t.Fatalf("server/bind = %q/%q", cfg.Server, cfg.Bind)
+	if cfg.Server != "203.0.113.10:7000" || len(cfg.Bind) != 1 || cfg.Bind[0] != "0.0.0.0" {
+		t.Fatalf("server/bind = %q/%v", cfg.Server, cfg.Bind)
 	}
 	if cfg.Key.Encode() != key {
 		t.Fatal("key mismatch")
@@ -193,8 +193,8 @@ func TestLoadClientValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadClient default bind: %v", err)
 	}
-	if cfg.Bind != "127.0.0.1" {
-		t.Fatalf("default bind = %q, want 127.0.0.1", cfg.Bind)
+	if len(cfg.Bind) != 1 || cfg.Bind[0] != "127.0.0.1" {
+		t.Fatalf("default bind = %v, want [127.0.0.1]", cfg.Bind)
 	}
 	if len(cfg.TCP) != 0 || len(cfg.UDP) != 0 {
 		t.Fatal("empty mapping lists should stay empty")
@@ -207,7 +207,7 @@ func TestLoadClientValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadClient same local port across protocols: %v", err)
 	}
-	if len(cfg.TCP) != 1 || len(cfg.UDP) != 1 || cfg.Bind != "::1" {
+	if len(cfg.TCP) != 1 || len(cfg.UDP) != 1 || len(cfg.Bind) != 1 || cfg.Bind[0] != "::1" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 
@@ -281,6 +281,124 @@ func TestLoadClientErrors(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.field) {
 				t.Fatalf("error message %q must contain path and field", err.Error())
+			}
+		})
+	}
+}
+
+func TestLoadServerListenLists(t *testing.T) {
+	key := b64Key(t)
+	content := "listen = [\"127.0.0.1:7000\", \"[::1]:7000\"]\n" +
+		"listen_tcp = [\"0.0.0.0:7000\", \"[::]:7000\"]\n" +
+		"key = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n"
+	path := writeConfigFile(t, "multi.toml", content)
+	cfg, err := LoadServer(path)
+	if err != nil {
+		t.Fatalf("LoadServer multi listen: %v", err)
+	}
+	if len(cfg.Listen) != 2 || cfg.Listen[0] != "127.0.0.1:7000" || cfg.Listen[1] != "[::1]:7000" {
+		t.Fatalf("Listen = %v", cfg.Listen)
+	}
+	if len(cfg.ListenTCP) != 2 || cfg.ListenTCP[0] != "0.0.0.0:7000" || cfg.ListenTCP[1] != "[::]:7000" {
+		t.Fatalf("ListenTCP = %v", cfg.ListenTCP)
+	}
+
+	// TCP-only server: listen_tcp without listen is valid.
+	content = "listen_tcp = \"127.0.0.1:7000\"\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n"
+	path = writeConfigFile(t, "tcp-only.toml", content)
+	cfg, err = LoadServer(path)
+	if err != nil {
+		t.Fatalf("LoadServer TCP-only: %v", err)
+	}
+	if len(cfg.Listen) != 0 || len(cfg.ListenTCP) != 1 || cfg.ListenTCP[0] != "127.0.0.1:7000" {
+		t.Fatalf("TCP-only config = %+v", cfg)
+	}
+
+	errCases := []struct {
+		name  string
+		toml  string
+		field string
+	}{
+		{"empty listen and listen_tcp lists", "listen = []\nlisten_tcp = []\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen"},
+		{"listen_tcp hostname", "listen_tcp = \"localhost:7000\"\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen_tcp"},
+		{"listen_tcp array hostname", "listen_tcp = [\"127.0.0.1:7000\", \"localhost:7001\"]\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen_tcp[1]"},
+		{"listen_tcp bad port", "listen_tcp = \"127.0.0.1:0\"\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen_tcp"},
+		{"listen_tcp wrong type", "listen_tcp = 7000\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen_tcp"},
+		{"listen duplicate", "listen = [\"127.0.0.1:7000\", \"127.0.0.1:7000\"]\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen[1]"},
+		{"listen_tcp duplicate", "listen_tcp = [\"[::]:7000\", \"[::]:7000\"]\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen_tcp[1]"},
+		{"listen array bad element type", "listen = [\"127.0.0.1:7000\", 7001]\nkey = \"" + key + "\"\nallow_tcp = []\nallow_udp = []\n", "listen"},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, "bad.toml", tc.toml)
+			_, err := LoadServer(path)
+			if err == nil {
+				t.Fatal("LoadServer succeeded, want error")
+			}
+			var cfgErr *Error
+			if !errors.As(err, &cfgErr) {
+				t.Fatalf("error type = %T, want *config.Error", err)
+			}
+			if cfgErr.Field != tc.field {
+				t.Fatalf("error field = %q, want %q (error: %v)", cfgErr.Field, tc.field, err)
+			}
+		})
+	}
+}
+
+func TestLoadClientTransportAndBindLists(t *testing.T) {
+	key := b64Key(t)
+	pin := validPin(t)
+	content := clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) +
+		"transport = \"tcp\"\nbind = [\"127.0.0.1\", \"::1\"]\n"
+	path := writeConfigFile(t, "tcp.toml", content)
+	cfg, err := LoadClient(path)
+	if err != nil {
+		t.Fatalf("LoadClient TCP transport/bind array: %v", err)
+	}
+	if cfg.Transport != TransportTCP {
+		t.Fatalf("Transport = %q, want tcp", cfg.Transport)
+	}
+	if len(cfg.Bind) != 2 || cfg.Bind[0] != "127.0.0.1" || cfg.Bind[1] != "::1" {
+		t.Fatalf("Bind = %v", cfg.Bind)
+	}
+
+	// Omitted transport defaults to quic.
+	path = writeConfigFile(t, "default-transport.toml", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`))
+	cfg, err = LoadClient(path)
+	if err != nil {
+		t.Fatalf("LoadClient default transport: %v", err)
+	}
+	if cfg.Transport != TransportQUIC {
+		t.Fatalf("default Transport = %q, want quic", cfg.Transport)
+	}
+
+	errCases := []struct {
+		name  string
+		toml  string
+		field string
+	}{
+		{"bad transport value", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "transport = \"udp\"\n", "transport"},
+		{"transport wrong type", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "transport = 1\n", "transport"},
+		{"bind empty array", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "bind = []\n", "bind"},
+		{"bind array bad entry", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "bind = [\"127.0.0.1\", \"localhost\"]\n", "bind[1]"},
+		{"bind duplicate", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "bind = [\"127.0.0.1\", \"127.0.0.1\"]\n", "bind[1]"},
+		{"bind duplicate v4-mapped", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "bind = [\"127.0.0.1\", \"::ffff:127.0.0.1\"]\n", "bind[1]"},
+		{"bind wrong type", clientTOML("203.0.113.10:7000", key, pin, "", `[]`, `[]`) + "bind = 123\n", "bind"},
+	}
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, "bad-client.toml", tc.toml)
+			_, err := LoadClient(path)
+			if err == nil {
+				t.Fatal("LoadClient succeeded, want error")
+			}
+			var cfgErr *Error
+			if !errors.As(err, &cfgErr) {
+				t.Fatalf("error type = %T, want *config.Error", err)
+			}
+			if cfgErr.Field != tc.field {
+				t.Fatalf("error field = %q, want %q (error: %v)", cfgErr.Field, tc.field, err)
 			}
 		})
 	}

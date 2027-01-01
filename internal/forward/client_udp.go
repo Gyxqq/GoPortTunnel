@@ -9,10 +9,13 @@ import (
 	"goporttunnel/internal/protocol"
 )
 
-// ClientUDPKey identifies a client UDP session by local listener port and
-// original datagram source address (IP and port).
+// ClientUDPKey identifies a client UDP session by local listener address
+// (including bind IP and port) and original datagram source address (IP and
+// port). LocalAddr keeps sessions separate when multiple bind addresses use
+// the same local port number.
 type ClientUDPKey struct {
 	LocalPort uint16
+	LocalAddr netip.AddrPort
 	Src       netip.AddrPort
 }
 
@@ -73,7 +76,8 @@ func (u *ClientUDP) Forward(localPort, targetPort uint16, conn *net.UDPConn, src
 		u.drop(DropMalformed, localPort)
 		return nil
 	}
-	key := ClientUDPKey{LocalPort: localPort, Src: src}
+	localAddr := conn.LocalAddr().(*net.UDPAddr).AddrPort()
+	key := ClientUDPKey{LocalPort: localPort, LocalAddr: localAddr, Src: src}
 	now := time.Now()
 
 	u.mu.Lock()

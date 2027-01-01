@@ -15,6 +15,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"goporttunnel/internal/auth"
 	"goporttunnel/internal/config"
 	"goporttunnel/internal/logx"
 	"goporttunnel/internal/protocol"
@@ -102,6 +103,7 @@ type Stats struct {
 type Server struct {
 	cfg           config.ServerConfig
 	tlsConfig     *tls.Config
+	tcpTLSConfig  *tls.Config
 	opts          Options
 	logger        *log.Logger
 	limiter       *logx.Limiter
@@ -116,6 +118,11 @@ func New(cfg config.ServerConfig, tlsConfig *tls.Config, opts Options) (*Server,
 	if tlsConfig == nil || len(tlsConfig.Certificates) == 0 {
 		return nil, errors.New("server TLS configuration must contain a certificate")
 	}
+	if len(cfg.Listen) == 0 && len(cfg.ListenTCP) == 0 {
+		return nil, errors.New("server configuration must contain at least one listen or listen_tcp address")
+	}
+	tcpTLSConfig := tlsConfig.Clone()
+	tcpTLSConfig.NextProtos = []string{auth.ALPNTCP}
 	opts = opts.withDefaults()
 	allowTCP := make(map[uint16]struct{}, len(cfg.AllowTCP))
 	for _, p := range cfg.AllowTCP {
@@ -138,6 +145,7 @@ func New(cfg config.ServerConfig, tlsConfig *tls.Config, opts Options) (*Server,
 	return &Server{
 		cfg:           cfg,
 		tlsConfig:     tlsConfig,
+		tcpTLSConfig:  tcpTLSConfig,
 		opts:          opts,
 		logger:        opts.Logger,
 		limiter:       logx.NewLimiter(rateLimitInterval, rateLimitEntries),
@@ -174,22 +182,71 @@ func (s *Server) quicConfig() *quic.Config {
 	}
 }
 
-// Endpoint is a bound QUIC listener ready to serve.
-type Endpoint struct {
-	srv       *Server
+type quicEndpoint struct {
+	addr      string
 	udpConn   *net.UDPConn
 	transport *quic.Transport
 	listener  *quic.Listener
 }
 
-// Listen binds the configured IP and UDP port and prepares the QUIC listener.
+type tcpEndpoint struct {
+	addr string
+	ln   *net.TCPListener
+}
+
+// activeTunnel is implemented by both QUIC and TCP transport tunnels so
+// Endpoint.Serve can shut them all down on exit or shutdown.
+type activeTunnel interface {
+	run()
+	shutdown()
+}
+
+// Endpoint holds all bound QUIC/UDP and TCP/TLS listeners ready to serve.
+type Endpoint struct {
+	srv   *Server
+	quic  []*quicEndpoint
+	tcp   []*tcpEndpoint
+	addrs []net.Addr
+}
+
+// Listen binds every configured listen (UDP/QUIC) and listen_tcp (TCP/TLS)
+// address. If any bind fails, all previously bound sockets are closed and an
+// error naming the failing address is returned.
 func (s *Server) Listen() (*Endpoint, error) {
-	udpAddr, err := net.ResolveUDPAddr("udp", s.cfg.Listen)
+	ep := &Endpoint{srv: s}
+	for _, listen := range s.cfg.Listen {
+		q, err := s.listenQUIC(listen)
+		if err != nil {
+			ep.closeListeners()
+			ep.closeResources()
+			return nil, err
+		}
+		ep.quic = append(ep.quic, q)
+		ep.addrs = append(ep.addrs, q.listener.Addr())
+	}
+	for _, listen := range s.cfg.ListenTCP {
+		t, err := s.listenTCP(listen)
+		if err != nil {
+			ep.closeListeners()
+			ep.closeResources()
+			return nil, err
+		}
+		ep.tcp = append(ep.tcp, t)
+		ep.addrs = append(ep.addrs, t.ln.Addr())
+	}
+	if len(ep.addrs) == 0 {
+		return nil, errors.New("no listen addresses configured")
+	}
+	return ep, nil
+}
+
+func (s *Server) listenQUIC(listen string) (*quicEndpoint, error) {
+	udpAddr, err := net.ResolveUDPAddr("udp", listen)
 	if err != nil {
-		return nil, fmt.Errorf("resolve listen address %q: %w", s.cfg.Listen, err)
+		return nil, fmt.Errorf("resolve listen address %q: %w", listen, err)
 	}
 	if udpAddr.IP == nil {
-		return nil, fmt.Errorf("listen address %q does not contain an IP", s.cfg.Listen)
+		return nil, fmt.Errorf("listen address %q does not contain an IP", listen)
 	}
 	network := "udp4"
 	if udpAddr.IP.To4() == nil {
@@ -197,47 +254,86 @@ func (s *Server) Listen() (*Endpoint, error) {
 	}
 	udpConn, err := net.ListenUDP(network, udpAddr)
 	if err != nil {
-		return nil, fmt.Errorf("listen UDP on %s: %w", s.cfg.Listen, err)
+		return nil, fmt.Errorf("listen UDP on %s: %w", listen, err)
 	}
 	tr := &quic.Transport{Conn: udpConn}
 	ln, err := tr.Listen(s.tlsConfig, s.quicConfig())
 	if err != nil {
 		_ = tr.Close()
 		_ = udpConn.Close()
-		return nil, fmt.Errorf("listen QUIC on %s: %w", s.cfg.Listen, err)
+		return nil, fmt.Errorf("listen QUIC on %s: %w", listen, err)
 	}
-	return &Endpoint{srv: s, udpConn: udpConn, transport: tr, listener: ln}, nil
+	return &quicEndpoint{addr: listen, udpConn: udpConn, transport: tr, listener: ln}, nil
 }
 
-// Addr returns the actual bound UDP address.
+func (s *Server) listenTCP(listen string) (*tcpEndpoint, error) {
+	tcpAddr, err := net.ResolveTCPAddr("tcp", listen)
+	if err != nil {
+		return nil, fmt.Errorf("resolve listen_tcp address %q: %w", listen, err)
+	}
+	if tcpAddr.IP == nil {
+		return nil, fmt.Errorf("listen_tcp address %q does not contain an IP", listen)
+	}
+	network := "tcp4"
+	if tcpAddr.IP.To4() == nil {
+		network = "tcp6"
+	}
+	ln, err := net.ListenTCP(network, tcpAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen TCP on %s: %w", listen, err)
+	}
+	return &tcpEndpoint{addr: listen, ln: ln}, nil
+}
+
+// Addr returns the first bound address.
 func (e *Endpoint) Addr() net.Addr {
-	return e.listener.Addr()
+	if len(e.addrs) == 0 {
+		return nil
+	}
+	return e.addrs[0]
 }
 
-// Serve accepts QUIC connections until ctx is canceled or an accept error
-// occurs. On shutdown listener, active tunnels, and the UDP socket are closed
-// before Serve returns.
-func (e *Endpoint) Serve(ctx context.Context) error {
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	tunnels := make(map[*serverTunnel]struct{})
-	var acceptErr error
+// Addrs returns every bound address in configuration order (QUIC endpoints
+// first, then TCP endpoints).
+func (e *Endpoint) Addrs() []net.Addr {
+	return append([]net.Addr(nil), e.addrs...)
+}
 
-	for {
-		conn, err := e.listener.Accept(ctx)
-		if err != nil {
-			if ctx.Err() == nil && !errors.Is(err, quic.ErrServerClosed) {
-				acceptErr = err
-			}
-			break
-		}
-		t := newServerTunnel(e.srv, conn)
+func (e *Endpoint) closeListeners() {
+	for _, q := range e.quic {
+		_ = q.listener.Close()
+	}
+	for _, t := range e.tcp {
+		_ = t.ln.Close()
+	}
+}
+
+func (e *Endpoint) closeResources() {
+	for _, q := range e.quic {
+		_ = q.transport.Close()
+		_ = q.udpConn.Close()
+	}
+	for _, t := range e.tcp {
+		_ = t.ln.Close()
+	}
+}
+
+// Serve accepts connections on all endpoints until ctx is canceled or an
+// accept error occurs. On shutdown all listeners, active tunnels, and bound
+// sockets are closed before Serve returns.
+func (e *Endpoint) Serve(ctx context.Context) error {
+	var acceptWG, tunnelWG sync.WaitGroup
+	var mu sync.Mutex
+	tunnels := make(map[activeTunnel]struct{})
+	errCh := make(chan error, len(e.quic)+len(e.tcp))
+
+	addTunnel := func(t activeTunnel) {
 		mu.Lock()
 		tunnels[t] = struct{}{}
 		mu.Unlock()
-		wg.Add(1)
+		tunnelWG.Add(1)
 		go func() {
-			defer wg.Done()
+			defer tunnelWG.Done()
 			defer func() {
 				mu.Lock()
 				delete(tunnels, t)
@@ -247,25 +343,79 @@ func (e *Endpoint) Serve(ctx context.Context) error {
 		}()
 	}
 
+	for _, q := range e.quic {
+		acceptWG.Add(1)
+		go func(q *quicEndpoint) {
+			defer acceptWG.Done()
+			err := e.acceptQUIC(ctx, q, addTunnel)
+			if err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
+		}(q)
+	}
+	for _, t := range e.tcp {
+		acceptWG.Add(1)
+		go func(t *tcpEndpoint) {
+			defer acceptWG.Done()
+			err := e.acceptTCP(ctx, t, addTunnel)
+			if err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
+		}(t)
+	}
+
+	var acceptErr error
+	select {
+	case <-ctx.Done():
+	case acceptErr = <-errCh:
+	}
+
 	// Stop accepting new connections and handshakes first.
-	_ = e.listener.Close()
+	e.closeListeners()
+	acceptWG.Wait()
 
 	mu.Lock()
-	active := make([]*serverTunnel, 0, len(tunnels))
+	active := make([]activeTunnel, 0, len(tunnels))
 	for t := range tunnels {
 		active = append(active, t)
 	}
 	mu.Unlock()
 	for _, t := range active {
-		t.fail(appCodeServerShutdown, "server shutting down")
+		t.shutdown()
 	}
+	tunnelWG.Wait()
+	e.closeResources()
+	return acceptErr
+}
 
-	wg.Wait()
-	_ = e.transport.Close()
-	_ = e.udpConn.Close()
-
-	if acceptErr != nil {
-		return fmt.Errorf("accept QUIC connection: %w", acceptErr)
+func (e *Endpoint) acceptQUIC(ctx context.Context, q *quicEndpoint, addTunnel func(activeTunnel)) error {
+	for {
+		conn, err := q.listener.Accept(ctx)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, quic.ErrServerClosed) {
+				return nil
+			}
+			return fmt.Errorf("accept QUIC connection on %s: %w", q.addr, err)
+		}
+		addTunnel(newServerTunnel(e.srv, conn))
 	}
-	return nil
+}
+
+func (e *Endpoint) acceptTCP(ctx context.Context, t *tcpEndpoint, addTunnel func(activeTunnel)) error {
+	for {
+		raw, err := t.ln.AcceptTCP()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return fmt.Errorf("accept TCP connection on %s: %w", t.addr, err)
+		}
+		addTunnel(newServerTCPTunnel(e.srv, raw))
+	}
 }
