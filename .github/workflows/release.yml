@@ -77,14 +77,14 @@ jobs:
           set -euo pipefail
           cd dist/release
           sha256sum -c SHA256SUMS.txt
-          tar -tzf "goporttunnel-linux-${GOARCH}.tar.gz" | grep -qx "goporttunnel-linux-${GOARCH}/tunnel-server"
-          tar -tzf "goporttunnel-linux-${GOARCH}.tar.gz" | grep -qx "goporttunnel-linux-${GOARCH}/tunnel-client"
+          tar -tzf "goporttunnel-linux-${GOARCH}.tar.gz" | awk -v p="goporttunnel-linux-${GOARCH}/tunnel-server" '$0 == p { found = 1 } END { exit !found }'
+          tar -tzf "goporttunnel-linux-${GOARCH}.tar.gz" | awk -v p="goporttunnel-linux-${GOARCH}/tunnel-client" '$0 == p { found = 1 } END { exit !found }'
           tar -tvzf "goporttunnel-linux-${GOARCH}.tar.gz" | awk -v p="goporttunnel-linux-${GOARCH}/tunnel-server" '$1 == "-rwxr-xr-x" && $NF == p { found = 1 } END { exit !found }'
           tar -tvzf "goporttunnel-linux-${GOARCH}.tar.gz" | awk -v p="goporttunnel-linux-${GOARCH}/tunnel-client" '$1 == "-rwxr-xr-x" && $NF == p { found = 1 } END { exit !found }'
-          unzip -Z1 "goporttunnel-windows-${GOARCH}.zip" | grep -qx "goporttunnel-windows-${GOARCH}/tunnel-server.exe"
-          unzip -Z1 "goporttunnel-windows-${GOARCH}.zip" | grep -qx "goporttunnel-windows-${GOARCH}/tunnel-client.exe"
-          unzip -Z1 goporttunnel-dst-config.zip | grep -qx "dst-config/server.toml.example"
-          unzip -Z1 goporttunnel-dst-config.zip | grep -qx "dst-config/client.toml.example"
+          unzip -Z1 "goporttunnel-windows-${GOARCH}.zip" | awk -v p="goporttunnel-windows-${GOARCH}/tunnel-server.exe" '$0 == p { found = 1 } END { exit !found }'
+          unzip -Z1 "goporttunnel-windows-${GOARCH}.zip" | awk -v p="goporttunnel-windows-${GOARCH}/tunnel-client.exe" '$0 == p { found = 1 } END { exit !found }'
+          unzip -Z1 goporttunnel-dst-config.zip | awk -v p="dst-config/server.toml.example" '$0 == p { found = 1 } END { exit !found }'
+          unzip -Z1 goporttunnel-dst-config.zip | awk -v p="dst-config/client.toml.example" '$0 == p { found = 1 } END { exit !found }'
 
       - name: Publish GitHub release
         shell: bash
