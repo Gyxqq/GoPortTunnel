@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (vMAJOR.MINOR.PATCH, e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, package and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOARCH: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Validate release tag
+        id: tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${INPUT_TAG}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::invalid release tag '${tag}' (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)" >&2
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            head_sha="$(git rev-parse "HEAD^{commit}")"
+            tag_sha="$(git rev-parse "refs/tags/${tag}^{commit}")"
+            if [[ "${tag_sha}" != "${head_sha}" ]]; then
+              echo "::error::tag ${tag} points to ${tag_sha}, not checked-out commit ${head_sha}" >&2
+              exit 1
+            fi
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if [[ "${tag}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test, cross-build and package
+        run: bash scripts/package.sh
+
+      - name: Verify release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist/release
+          sha256sum -c SHA256SUMS.txt
+          tar -tzf "goporttunnel-linux-${GOARCH}.tar.gz" | grep -qx "goporttunnel-linux-${GOARCH}/tunnel-server"
+          tar -tzf "goporttunnel-linux-${GOARCH}.tar.gz" | grep -qx "goporttunnel-linux-${GOARCH}/tunnel-client"
+          tar -tvzf "goporttunnel-linux-${GOARCH}.tar.gz" | awk -v p="goporttunnel-linux-${GOARCH}/tunnel-server" '$1 == "-rwxr-xr-x" && $NF == p { found = 1 } END { exit !found }'
+          tar -tvzf "goporttunnel-linux-${GOARCH}.tar.gz" | awk -v p="goporttunnel-linux-${GOARCH}/tunnel-client" '$1 == "-rwxr-xr-x" && $NF == p { found = 1 } END { exit !found }'
+          unzip -Z1 "goporttunnel-windows-${GOARCH}.zip" | grep -qx "goporttunnel-windows-${GOARCH}/tunnel-server.exe"
+          unzip -Z1 "goporttunnel-windows-${GOARCH}.zip" | grep -qx "goporttunnel-windows-${GOARCH}/tunnel-client.exe"
+          unzip -Z1 goporttunnel-dst-config.zip | grep -qx "dst-config/server.toml.example"
+          unzip -Z1 goporttunnel-dst-config.zip | grep -qx "dst-config/client.toml.example"
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          PRERELEASE: ${{ steps.tag.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          assets=(
+            "dist/release/goporttunnel-windows-${GOARCH}.zip"
+            "dist/release/goporttunnel-linux-${GOARCH}.tar.gz"
+            "dist/release/goporttunnel-dst-config.zip"
+            "dist/release/SHA256SUMS.txt"
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+          else
+            args=(
+              "${TAG}" "${assets[@]}"
+              --target "${GITHUB_SHA}"
+              --title "GoPortTunnel ${TAG}"
+              --generate-notes
+            )
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "${args[@]}"
+          fi
+          url="$(gh release view "${TAG}" --json url --jq '.url')"
+          {
+            echo "### GoPortTunnel ${TAG}"
+            echo
+            echo "- Release: ${url}"
+            echo
+            echo '```'
+            cat dist/release/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -38,6 +38,9 @@ GoPortTunnel 是一个基于 Go、QUIC（quic-go）以及 TLS 1.3 over TCP 的 T
 │   └── client.toml.example         # 饥荒玩家客户端配置模板
 ├── release/
 │   └── README.md                   # 发布包内使用的简明部署/排障说明
+├── .github/
+│   └── workflows/
+│       └── release.yml             # Tag/手动触发的 GitHub Actions 发布流
 ├── scripts/
 │   ├── build.sh                    # Bash 构建脚本
 │   ├── build.ps1                   # PowerShell 构建脚本
@@ -138,6 +141,29 @@ GOARCH=arm64 bash scripts/package.sh
 | `SHA256SUMS.txt` | 上述三个归档的 SHA-256 校验值 |
 
 归档内均带顶层目录（如 `goporttunnel-linux-amd64/`、`dst-config/`）。发布包里的 `README.md` 是面向部署者的简明说明（源文件 `release/README.md`，包含包内容、`key`/`server_pin`/证书区别、初始化步骤、饥荒双端口配置与排障）；`dst-config/README.md` 是饥荒专用说明。`dist/` 包含二进制与校验文件，按 `.gitignore` 不提交到 Git；仓库中只提交配置模板、说明和打包脚本。
+
+### GitHub Actions 发布流
+
+`.github/workflows/release.yml` 在 **推送 `v*` Tag** 或 **手动触发 `workflow_dispatch`** 时运行（`contents: write` 权限）：
+
+1. 校验 Tag 格式：`vMAJOR.MINOR.PATCH` 或带 `-alpha`/`-beta`/`-rc` 等预发布后缀的版本（任意 `-` 后缀按 prerelease 处理）；若 Tag 已存在但指向其他提交则失败。
+2. 在 `ubuntu-latest` + `go.mod` 指定 Go 版本上执行 `GOARCH=amd64 bash scripts/package.sh`（`go test ./...`、`go vet ./...`、Windows/Linux 交叉编译、`releasepack` 打包）。
+3. 校验 `SHA256SUMS.txt`、压缩包成员，以及 Linux `tar.gz` 中 `tunnel-server`/`tunnel-client` 的 `0755` 执行位。
+4. 创建 GitHub Release（预发布 Tag 自动标记 prerelease，`--generate-notes` 生成说明），上传：
+   - `goporttunnel-windows-amd64.zip`
+   - `goporttunnel-linux-amd64.tar.gz`
+   - `goporttunnel-dst-config.zip`
+   - `SHA256SUMS.txt`
+5. 若同名 Release 已存在，改为 `gh release upload --clobber` 覆盖资产，便于重跑失败任务。
+
+正常发版只需打 Tag 并推送：
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+也可以在 GitHub Actions 页面手动触发 `Release` 工作流并填写 `tag`（如 `v1.0.0`）：若该 Tag 不存在，会在触发工作流的提交上创建；若已存在，则必须与当前提交一致，避免误发旧代码。预发布可直接推 `v1.0.0-rc.1`。
 
 ---
 
